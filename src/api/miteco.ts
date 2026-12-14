@@ -70,36 +70,20 @@ export interface StationsResult {
   fetchedAt: string
 }
 
-const BACKUP_URL = `${import.meta.env.BASE_URL}stations-backup.json`
+export async function fetchAllStations(): Promise<StationsResult> {
+  const cached = readCache()
+  if (cached) return { stations: cached.stations, fetchedAt: cached.fetchedAt }
 
-async function fetchRaw(url: string): Promise<RawStationsResponse> {
-  const response = await fetch(url, { headers: { Accept: 'application/json' } })
+  const response = await fetch(STATIONS_URL, {
+    headers: { Accept: 'application/json' },
+  })
   if (!response.ok) {
     throw new Error(
       `Error al consultar la API del MITECO (código ${response.status})`,
     )
   }
-  return response.json()
-}
 
-// Si la API del MITECO falla, usamos el JSON de respaldo publicado con la web.
-async function fetchRawWithFallback(): Promise<RawStationsResponse> {
-  try {
-    return await fetchRaw(STATIONS_URL)
-  } catch (apiError) {
-    try {
-      return await fetchRaw(BACKUP_URL)
-    } catch {
-      throw apiError
-    }
-  }
-}
-
-export async function fetchAllStations(): Promise<StationsResult> {
-  const cached = readCache()
-  if (cached) return { stations: cached.stations, fetchedAt: cached.fetchedAt }
-
-  const data = await fetchRawWithFallback()
+  const data: RawStationsResponse = await response.json()
   const stations = data.ListaEESSPrecio.map(mapRawStation).filter(
     (station): station is Station => station !== null,
   )

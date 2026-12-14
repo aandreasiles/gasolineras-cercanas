@@ -33,9 +33,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Descargar backup del MITECO
-        run: npm run backup
-
       - name: Build
         run: npm run build
 
