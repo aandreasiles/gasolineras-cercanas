@@ -45,12 +45,12 @@ function mapRawStation(raw: RawStation): Station | null {
   }
 }
 
-function readCache(): CacheEntry | null {
+function readCache(allowStale = false): CacheEntry | null {
   try {
     const raw = localStorage.getItem(CACHE_KEY)
     if (!raw) return null
     const entry: CacheEntry = JSON.parse(raw)
-    if (Date.now() - entry.timestamp > CACHE_TTL_MS) return null
+    if (!allowStale && Date.now() - entry.timestamp > CACHE_TTL_MS) return null
     return entry
   } catch {
     return null
@@ -82,16 +82,21 @@ async function fetchRaw(url: string): Promise<RawStationsResponse> {
   return response.json()
 }
 
-// Si la API del MITECO falla, usamos el JSON de respaldo publicado con la web.
+// Proxy CORS público, solo como alternativa si la API directa falla.
+const PROXY_URL = `https://api.allorigins.win/raw?url=${encodeURIComponent(STATIONS_URL)}`
+
 async function fetchRawWithFallback(): Promise<RawStationsResponse> {
   try {
     return await fetchRaw(STATIONS_URL)
   } catch (apiError) {
-    try {
-      return await fetchRaw(BACKUP_URL)
-    } catch {
-      throw apiError
+    for (const url of [PROXY_URL, BACKUP_URL]) {
+      try {
+        return await fetchRaw(url)
+      } catch {
+        // probamos la siguiente alternativa
+      }
     }
+    throw apiError
   }
 }
 
@@ -99,7 +104,15 @@ export async function fetchAllStations(): Promise<StationsResult> {
   const cached = readCache()
   if (cached) return { stations: cached.stations, fetchedAt: cached.fetchedAt }
 
-  const data = await fetchRawWithFallback()
+  let data: RawStationsResponse
+  try {
+    data = await fetchRawWithFallback()
+  } catch (error) {
+    // Último recurso: datos guardados en este navegador, aunque estén caducados.
+    const stale = readCache(true)
+    if (stale) return { stations: stale.stations, fetchedAt: stale.fetchedAt }
+    throw error
+  }
   const stations = data.ListaEESSPrecio.map(mapRawStation).filter(
     (station): station is Station => station !== null,
   )
