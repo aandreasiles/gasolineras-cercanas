@@ -7,10 +7,11 @@ import type {
 } from '../types'
 import { parseSpanishNumber } from '../utils/parse'
 
-const STATIONS_URL =
+const STATIONS_JSON_URL = `${import.meta.env.BASE_URL}stations.json`
+const LEGACY_MITECO_URL =
   'https://sedeaplicaciones.minetur.gob.es/ServiciosRestCarburantes/PreciosCarburantes/EstacionesTerrestres/'
 
-const CACHE_KEY = 'gasolineras-cercanas:stations:v1'
+const CACHE_KEY = 'gasolineras-cercanas:stations:v2'
 const CACHE_TTL_MS = 30 * 60 * 1000
 
 interface CacheEntry {
@@ -45,12 +46,13 @@ function mapRawStation(raw: RawStation): Station | null {
   }
 }
 
-function readCache(): CacheEntry | null {
+function readCache(allowStale = false): CacheEntry | null {
   try {
     const raw = localStorage.getItem(CACHE_KEY)
     if (!raw) return null
     const entry: CacheEntry = JSON.parse(raw)
-    if (Date.now() - entry.timestamp > CACHE_TTL_MS) return null
+    if (!Array.isArray(entry.stations) || entry.stations.length === 0) return null
+    if (!allowStale && Date.now() - entry.timestamp > CACHE_TTL_MS) return null
     return entry
   } catch {
     return null
@@ -70,11 +72,24 @@ export interface StationsResult {
   fetchedAt: string
 }
 
-export async function fetchAllStations(): Promise<StationsResult> {
-  const cached = readCache()
-  if (cached) return { stations: cached.stations, fetchedAt: cached.fetchedAt }
+async function fetchStaticStations(): Promise<StationsResult> {
+  const response = await fetch(STATIONS_JSON_URL, {
+    headers: { Accept: 'application/json' },
+  })
+  if (!response.ok) {
+    throw new Error(
+      `Error al cargar los datos de estaciones (código ${response.status})`,
+    )
+  }
+  const data: StationsResult = await response.json()
+  if (!Array.isArray(data.stations) || data.stations.length === 0) {
+    throw new Error('Los datos de estaciones están vacíos')
+  }
+  return data
+}
 
-  const response = await fetch(STATIONS_URL, {
+async function fetchLegacyMitecoStations(): Promise<StationsResult> {
+  const response = await fetch(LEGACY_MITECO_URL, {
     headers: { Accept: 'application/json' },
   })
   if (!response.ok) {
@@ -87,14 +102,32 @@ export async function fetchAllStations(): Promise<StationsResult> {
   const stations = data.ListaEESSPrecio.map(mapRawStation).filter(
     (station): station is Station => station !== null,
   )
+  return { stations, fetchedAt: data.Fecha }
+}
 
-  const entry: CacheEntry = {
-    timestamp: Date.now(),
-    fetchedAt: data.Fecha,
-    stations,
+export async function fetchAllStations(): Promise<StationsResult> {
+  const cached = readCache()
+  if (cached) return { stations: cached.stations, fetchedAt: cached.fetchedAt }
+
+  let result: StationsResult
+  try {
+    result = await fetchStaticStations()
+  } catch (staticError) {
+    try {
+      result = await fetchLegacyMitecoStations()
+    } catch {
+      const stale = readCache(true)
+      if (stale) return { stations: stale.stations, fetchedAt: stale.fetchedAt }
+      throw staticError
+    }
   }
-  writeCache(entry)
-  return { stations, fetchedAt: entry.fetchedAt }
+
+  writeCache({
+    timestamp: Date.now(),
+    fetchedAt: result.fetchedAt,
+    stations: result.stations,
+  })
+  return result
 }
 
 export function formatFuelPrice(price: number | null): string {
